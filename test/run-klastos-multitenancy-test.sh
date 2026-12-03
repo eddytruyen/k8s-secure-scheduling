@@ -19,6 +19,9 @@
 #                                  preference) — see
 #                                  harness-antiaffinity-and-affinity/README.md
 #   appclass-plugin              — the AppClass scheduler plugin, no CSC/UCSS
+#   isolation-segments           — arm klastospin: Same + Different, both strict, on the segments of a
+#                                  Manual Reactive NSP built from the node pools, which UCSS v1.12 pins
+#                                  (harness-isolation-segments/README.md; needs the node tenant labels)
 #
 # Requires:
 # - classToTopology/antiaffinity: node tenant labels already applied via
@@ -83,6 +86,15 @@ case "$HARNESS_MODE" in
     DEFAULT_CLASSES="uc1 uc2"
     POLICY_DESC="AppGroup (shared AntiAffinity+Affinity CSC already applied)"
     ;;
+  isolation-segments)
+    HARNESS_SUBDIR="harness-isolation-segments"
+    USE_CASE_SUBDIR="multi-tenancy-klastos"
+    TESTCONFIG_NAME="config-klastos.yaml"
+    OVERRIDE_SUFFIX="-tenant"
+    RESULT_DIR_NAME="multi-tenancy-klastos-test"
+    DEFAULT_CLASSES="uc1 uc2"
+    POLICY_DESC="AppGroup (shared NSP + isolation CSC already applied)"
+    ;;
   appclass-plugin)
     HARNESS_SUBDIR="harness-appclass-plugin"
     USE_CASE_SUBDIR="appclass-plugin-test"
@@ -92,7 +104,7 @@ case "$HARNESS_MODE" in
     DEFAULT_CLASSES="uc1 uc2"
     POLICY_DESC="AppGroup (no CSC in this mode)"
     ;;
-  *) echo "ERROR: unknown HARNESS_MODE: $HARNESS_MODE (expected classToTopology, antiaffinity, antiaffinity-and-affinity, or appclass-plugin)" >&2; exit 1 ;;
+  *) echo "ERROR: unknown HARNESS_MODE: $HARNESS_MODE (expected classToTopology, antiaffinity, antiaffinity-and-affinity, isolation-segments, or appclass-plugin)" >&2; exit 1 ;;
 esac
 HARNESS_DIR="$KLASTOS_REPO/experiment1/multi-tenancy/$HARNESS_SUBDIR"
 CLASSES="${CLASSES:-$DEFAULT_CLASSES}"
