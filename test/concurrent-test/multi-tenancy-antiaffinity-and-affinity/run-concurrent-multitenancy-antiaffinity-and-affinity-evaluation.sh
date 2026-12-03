@@ -33,8 +33,12 @@ KLASTOS_REPO="${KLASTOS_REPO:-$HOME/githubrepos/klastos}"
 # (klastos experiment1/multi-tenancy/harness-isolation-precompiled/: Same + Different, both strict, on the node pool
 # label topology.kubernetes.io/tenant, classes named), which UCSS pre-compiles into one pool per tenant. The
 # results go to a separate root (...-klastospc-evaluation-<ts>); the step directories keep their names.
+# ARM=klastospin (campaign arm klastospin): the same strict isolation rule on the segments of a Manual Reactive NSP
+# built from the two node pools (klastos experiment1/multi-tenancy/harness-isolation-segments/), which UCSS v1.12
+# pins once a tenant has landed (v1.12 no longer pre-compiles, and pins only on a Reactive NSP key). Results go
+# to ...-klastospin-evaluation-<ts>.
 ARM="${ARM:-klastos}"
-case "$ARM" in klastos|klastospc) ;; *) echo "ARM must be klastos or klastospc, got $ARM" >&2; exit 1 ;; esac
+case "$ARM" in klastos|klastospc|klastospin) ;; *) echo "ARM must be klastos, klastospc or klastospin, got $ARM" >&2; exit 1 ;; esac
 
 SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
 TEST_DIR=$( cd -- "$SCRIPT_DIR/../.." &> /dev/null && pwd )
@@ -43,6 +47,9 @@ RESULT_ROOT="$TEST_DIR/result/use-case/concurrent-multitenancy-antiaffinity-and-
 if [ "$ARM" = klastospc ]; then
   HARNESS_DIR="$KLASTOS_REPO/experiment1/multi-tenancy/harness-isolation-precompiled"
   RESULT_ROOT="$TEST_DIR/result/use-case/concurrent-multitenancy-antiaffinity-and-affinity-klastospc-evaluation-$(date +%Y%m%d-%H%M%S)"
+elif [ "$ARM" = klastospin ]; then
+  HARNESS_DIR="$KLASTOS_REPO/experiment1/multi-tenancy/harness-isolation-segments"
+  RESULT_ROOT="$TEST_DIR/result/use-case/concurrent-multitenancy-antiaffinity-and-affinity-klastospin-evaluation-$(date +%Y%m%d-%H%M%S)"
 fi
 mkdir -p "$RESULT_ROOT"
 
