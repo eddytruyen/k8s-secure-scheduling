@@ -27,9 +27,21 @@ CLASSES="${CLASSES:-uc1 uc2}"
 KLASTOS_REPO="${KLASTOS_REPO:-$HOME/githubrepos/klastos}"
 RUN_BASELINE="${RUN_BASELINE:-false}"
 RUN_KLASTOS="${RUN_KLASTOS:-true}"
+# ARM=klastospin (campaign arm klastospin): the KLASTOS run uses klastos
+# experiment1/multi-tenancy/harness-isolation-segments/ (HARNESS_MODE=isolation-segments): Same + Different,
+# both strict, on the segments of a Manual Reactive NSP built from the two node pools, which UCSS v1.12 pins
+# once a tenant has landed. KLASTOS only; results go to ...-klastospin-evaluation-<ts>.
+ARM="${ARM:-klastos}"
+case "$ARM" in klastos|klastospin) ;; *) echo "ARM must be klastos or klastospin, got $ARM" >&2; exit 1 ;; esac
+KLASTOS_HARNESS_MODE=antiaffinity
 
 SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
 RESULT_ROOT="$SCRIPT_DIR/result/use-case/full-multitenancy-antiaffinity-evaluation-$(date +%Y%m%d-%H%M%S)"
+if [ "$ARM" = klastospin ]; then
+  [ "$RUN_BASELINE" != true ] || { echo "ARM=klastospin runs the KLASTOS arm only (RUN_BASELINE=false)" >&2; exit 1; }
+  KLASTOS_HARNESS_MODE=isolation-segments
+  RESULT_ROOT="$SCRIPT_DIR/result/use-case/full-multitenancy-antiaffinity-klastospin-evaluation-$(date +%Y%m%d-%H%M%S)"
+fi
 mkdir -p "$RESULT_ROOT"
 
 echo "=== Experiment 1 full evaluation (multi-tenancy, anti-affinity variant) ==="
@@ -58,7 +70,7 @@ for N in $N_STEPS; do
   echo "--- Step: N=$N (threshold=$THRESHOLD pods/sec) ---"
 
   if [ "$RUN_KLASTOS" = true ]; then
-    echo "[*] KLASTOS harness (antiaffinity), N=$N"
+    echo "[*] KLASTOS harness ($KLASTOS_HARNESS_MODE), N=$N"
     STEP_DIR="$RESULT_ROOT/klastos-n$N"
     mkdir -p "$STEP_DIR"
 
@@ -68,7 +80,7 @@ for N in $N_STEPS; do
 
     if KLASTOS_REPO="$KLASTOS_REPO" NODES="$NODES" \
        CL2_SCHEDULER_THROUGHPUT_PODS="$N" CL2_SCHEDULER_THROUGHPUT_THRESHOLD="$THRESHOLD" \
-       CLASSES="$CLASSES" HARNESS_MODE=antiaffinity "$SCRIPT_DIR/run-klastos-multitenancy-test.sh" \
+       CLASSES="$CLASSES" HARNESS_MODE="$KLASTOS_HARNESS_MODE" "$SCRIPT_DIR/run-klastos-multitenancy-test.sh" \
        > "$STEP_DIR/run.log" 2>&1; then
       cp -r "$SCRIPT_DIR/result/use-case/multi-tenancy-klastos-test" "$STEP_DIR/measurements"
       echo "    OK — log: $STEP_DIR/run.log"
