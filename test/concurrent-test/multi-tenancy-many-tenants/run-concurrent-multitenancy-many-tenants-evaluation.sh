@@ -251,11 +251,17 @@ capture_klastos_logs() {  # capture_klastos_logs <dir> <since>
 }
 
 # Correctness of a measured pass: CL2 deletes its pods at the end, so the bindings are recorded by a watch during
-# the pass (placements.txt: namespace, pod, node) and checked afterwards: no node hosts pods of two tenants
-# (namespaces), and every pod is placed. Also reported: nodes per tenant (1 = fully packed).
+# the pass (placements.txt: event, namespace, pod, node, deletionTimestamp) and checked afterwards: no node hosts
+# pods of two tenants (namespaces) AT THE SAME TIME, and every pod is placed. Also reported: nodes per tenant
+# (1 = fully packed).
+# The watch keeps running into CL2's delete step, and deleting a tenant frees its nodes: a still-gated pod of
+# another tenant can then be released and bound to such a node, legitimately. So the check replays the stream in
+# order and treats a pod as gone once it is terminating (deletionTimestamp set) or DELETED; counting every pod
+# that ever bound to a node reported such teardown binds as isolation violations.
 start_placement_watch() {  # start_placement_watch <dir>; sets PW_PID
-  kubectl get pods -A --watch --no-headers \
-      -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,NODE:.spec.nodeName > "$1/placements.txt" 2>/dev/null &
+  kubectl get pods -A --watch --no-headers --output-watch-events \
+      -o custom-columns=EV:.type,NS:.object.metadata.namespace,NAME:.object.metadata.name,NODE:.object.spec.nodeName,DEL:.object.metadata.deletionTimestamp \
+      > "$1/placements.txt" 2>/dev/null &
   PW_PID=$!
 }
 check_isolation() {  # check_isolation <dir> <prefix> <expected pods>
@@ -263,21 +269,36 @@ check_isolation() {  # check_isolation <dir> <prefix> <expected pods>
   python3 - "$1" "$2" "$3" <<'PYCHECK' | tee "$1/isolation.txt"
 import collections, sys
 d, prefix, want = sys.argv[1], sys.argv[2], int(sys.argv[3])
-node = {}
+node = {}                                  # every pod that was placed, and where
+live = {}                                  # pods on a node right now (placed, not terminating)
+on_node = collections.defaultdict(set)     # node -> live pods
+tenants_on = collections.defaultdict(set)  # node -> tenants that shared it with another tenant, at one time
 for l in open(d + "/placements.txt"):
     f = l.split()
-    if len(f) == 3 and f[0].startswith(prefix) and f[2] != "<none>":
-        node[(f[0], f[1])] = f[2]          # a pod binds once; the last bound node wins
-tenants_on = collections.defaultdict(set)
+    if len(f) != 5 or not f[1].startswith(prefix):
+        continue
+    ev, ns, name, n, dts = f
+    pod = (ns, name)
+    if ev == "DELETED" or dts != "<none>":
+        if pod in live:
+            on_node[live.pop(pod)].discard(pod)
+        continue
+    if n == "<none>" or pod in live:
+        continue
+    node[pod] = n
+    others = {p[0] for p in on_node[n]} - {ns}
+    if others:
+        tenants_on[n] |= others | {ns}
+    live[pod] = n
+    on_node[n].add(pod)
 nodes_of = collections.defaultdict(set)
 for (ns, _), n in node.items():
-    tenants_on[n].add(ns)
     nodes_of[ns].add(n)
-shared = sorted(n for n, t in tenants_on.items() if len(t) > 1)
+shared = sorted(tenants_on)
 per = sorted(len(v) for v in nodes_of.values()) or [0]
 print("isolation: %d of %d pods placed; %d tenants on %d nodes; nodes per tenant min %d / median %d / max %d; "
       "nodes hosting two tenants: %d%s"
-      % (len(node), want, len(nodes_of), len(tenants_on), per[0], per[len(per) // 2], per[-1], len(shared),
+      % (len(node), want, len(nodes_of), len(set(node.values())), per[0], per[len(per) // 2], per[-1], len(shared),
          (" e.g. %s %s" % (shared[0], sorted(tenants_on[shared[0]]))) if shared else ""))
 print("ISOLATION " + ("OK" if not shared and len(node) == want else "VIOLATED"))
 PYCHECK
