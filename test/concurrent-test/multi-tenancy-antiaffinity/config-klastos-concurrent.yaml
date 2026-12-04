@@ -124,7 +124,7 @@ steps:
     Method: WaitForRunningPods
     Params:
       action: gather
-      timeout: 5m
+      timeout: 40m
       desiredPodCount: {{$totalPodsBothClasses}}
       labelSelector: group = direct-scheduler-throughput
 

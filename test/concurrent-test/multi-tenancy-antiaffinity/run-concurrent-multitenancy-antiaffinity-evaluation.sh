@@ -50,8 +50,13 @@ RUN_KLASTOS="${RUN_KLASTOS:-true}"
 # built from the two node pools (klastos experiment1/multi-tenancy/harness-isolation-segments/), which UCSS v1.12
 # pins once a tenant has landed (v1.12 no longer pre-compiles, and pins only on a Reactive NSP key). Results go
 # to ...-klastospin-evaluation-<ts>.
+#
+# ARM=pins: the derived-pin arms (UCSS TODO 88), harness klastos experiment1/multi-tenancy/harness-pins/.
+# PINS_SHAPE selects the CSC shape (isolation|exhausted|same-affinity|different-affinity|classsel-affinity);
+# PINS_CONTROL=1 adds the redundant CSC that makes the derived pin invalid (same workload, no pin). Both are
+# read by the harness's apply-shared-policy.sh. The results go to ...-pins-<shape>[-control]-evaluation-<ts>.
 ARM="${ARM:-klastos}"
-case "$ARM" in klastos|klastospc|klastospin) ;; *) echo "ARM must be klastos, klastospc or klastospin, got $ARM" >&2; exit 1 ;; esac
+case "$ARM" in klastos|klastospc|klastospin|pins) ;; *) echo "ARM must be klastos, klastospc, klastospin or pins, got $ARM" >&2; exit 1 ;; esac
 
 SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
 TEST_DIR=$( cd -- "$SCRIPT_DIR/../.." &> /dev/null && pwd )
@@ -65,6 +70,15 @@ elif [ "$ARM" = klastospin ]; then
   [ "$RUN_BASELINE" != true ] || { echo "ARM=klastospin runs the KLASTOS arm only (RUN_BASELINE=false)" >&2; exit 1; }
   HARNESS_DIR="$KLASTOS_REPO/experiment1/multi-tenancy/harness-isolation-segments"
   RESULT_ROOT="$TEST_DIR/result/use-case/concurrent-multitenancy-antiaffinity-klastospin-evaluation-$(date +%Y%m%d-%H%M%S)"
+elif [ "$ARM" = pins ]; then
+  [ "$RUN_BASELINE" != true ] || { echo "ARM=pins runs the KLASTOS arm only (RUN_BASELINE=false)" >&2; exit 1; }
+  : "${PINS_SHAPE:?ARM=pins needs PINS_SHAPE (isolation|exhausted|same-affinity|different-affinity|classsel-affinity)}"
+  case "${PINS_CONTROL:-0}" in 0|1) ;; *) echo "PINS_CONTROL must be 0 or 1" >&2; exit 1 ;; esac
+  export PINS_SHAPE PINS_CONTROL="${PINS_CONTROL:-0}"
+  HARNESS_DIR="$KLASTOS_REPO/experiment1/multi-tenancy/harness-pins"
+  [ -f "$HARNESS_DIR/policy/$PINS_SHAPE.yaml" ] || { echo "unknown PINS_SHAPE $PINS_SHAPE" >&2; exit 1; }
+  PINS_SUFFIX=""; [ "$PINS_CONTROL" = 1 ] && PINS_SUFFIX="-control"
+  RESULT_ROOT="$TEST_DIR/result/use-case/concurrent-multitenancy-antiaffinity-pins-${PINS_SHAPE}${PINS_SUFFIX}-evaluation-$(date +%Y%m%d-%H%M%S)"
 fi
 mkdir -p "$RESULT_ROOT"
 
