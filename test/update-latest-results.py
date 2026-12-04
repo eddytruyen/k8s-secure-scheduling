@@ -5,7 +5,8 @@ evaluation for each setup (experiment x arm) of the n1000 campaign.
 Source of truth: the campaign logs (~/campaign-n1000-logs-*/sweep-<n>_<total>_<desc>__<arm>_arm_.log). Each sweep log
 names its "Stats output: .../repeated-run-...-<timestamp>" folder. Logs are processed oldest first, so a later sweep of
 the same setup supersedes an earlier one. A sweep counts as VALID only if it finished (no "FAILED") and its stats.md
-shows every repeat passed (Pass rate N/N). The newest VALID sweep is the setup's "current" folder; if the newest sweep is
+shows every repeat passed (Pass rate N/N), or a person accepted the sweep with its unscheduled pods
+(accepted-unscheduled.txt, see below). The newest VALID sweep is the setup's "current" folder; if the newest sweep is
 invalid it is listed as well so nothing is hidden.
 
 Usage: update-latest-results.py [--logs-glob '~/campaign-n1000-logs-*'] [--results DIR] [--out FILE]
@@ -32,6 +33,19 @@ EXCLUDED_SETUPS = {"multi-tenancy many-appgroups CONCURRENT"}
 # the result folders and campaign logs.
 def variant_arm(arm):
     return "-" in arm
+
+
+# A sweep whose repeats all ran to the end but left pods unscheduled fails CL2's status check (Pass rate 0/N). A person
+# may accept it as the setup's result with that caveat (e.g. the reactive Gatekeeper arm at N=1000: a bind rejected by
+# the binding check is not always placed again before CL2 stops waiting). The repeated-run folder then holds
+# accepted-unscheduled.txt: '#' starts a comment, the remaining text is the note shown in the table (who decided, when,
+# unscheduled pods per repeat). Its latencies are over the scheduled pods only. A sweep that FAILED is never accepted.
+def accepted_unscheduled(folder):
+    f = os.path.join(a.results, folder or "", "accepted-unscheduled.txt")
+    if not folder or not os.path.exists(f):
+        return None
+    txt = " ".join(l.split("#", 1)[0].strip() for l in open(f, errors="replace"))
+    return " ".join(txt.split()) or "accepted with unscheduled pods"
 
 
 # Outlier repeats are decided by a person, not by this script. A repeated-run folder lists them in outliers.txt, one
@@ -132,16 +146,17 @@ for d in sorted(glob.glob(os.path.expanduser(a.logs_glob))):
                 if pr:
                     pass_rate = (int(pr.group(1)), int(pr.group(2)))
         exists = bool(folder) and os.path.isdir(os.path.join(a.results, folder))
-        valid = exists and not failed and pass_rate is not None and pass_rate[0] == pass_rate[1]
+        accepted = accepted_unscheduled(folder) if exists else None
+        valid = exists and not failed and pass_rate is not None and (pass_rate[0] == pass_rate[1] or bool(accepted))
         why = []
         if not folder: why.append("no stats folder")
         elif not exists: why.append("folder missing")
         if failed: why.append("sweep FAILED")
-        if pass_rate and pass_rate[0] != pass_rate[1]: why.append("pass rate %d/%d" % pass_rate)
+        if pass_rate and pass_rate[0] != pass_rate[1] and not accepted: why.append("pass rate %d/%d" % pass_rate)
         if folder and exists and pass_rate is None and not failed: why.append("no stats.md")
         sweeps.append({"num": int(m.group(1)), "desc": m.group(3).replace("_", " "), "arm": m.group(4),
                        "stamp": stamp, "folder": folder, "valid": valid, "why": ", ".join(why),
-                       "pass": pass_rate, "outliers": outliers(folder),
+                       "pass": pass_rate, "outliers": outliers(folder), "accepted": accepted,
                        "repeats": len(glob.glob(os.path.join(a.results, folder or "", "repeat-*.log"))),
                        "adm_path": os.path.join(d, "admission-" + os.path.basename(f)[len("sweep-"):-len(".log")] + ".txt")})
         sweeps[-1]["adm"] = admission(sweeps[-1]["adm_path"])
@@ -200,12 +215,16 @@ def note(s):
             n.append("post UCSS fix (PR #104)" if s["stamp"] >= UCSS_FIX_FROM else "pre UCSS fix")
     for r, why in s["outliers"]:
         n.append("outlier repeat %d excluded%s" % (r, (": " + why) if why else ""))
+    if s["accepted"] and s["pass"] and s["pass"][0] != s["pass"][1]:
+        n.append("**UNSCHEDULED PODS, accepted**: " + s["accepted"])
     return "; ".join(n)
 
 
 def pass_col(s):
     if s["outliers"] and s["repeats"]:
         return "%d/%d" % (s["repeats"] - len(s["outliers"]), s["repeats"])
+    if s["accepted"] and s["pass"][0] != s["pass"][1]:
+        return "%d/%d (accepted)" % s["pass"]
     return "%d/%d" % s["pass"]
 
 lines = ["# Latest evaluation per setup", "",
@@ -228,6 +247,9 @@ lines = ["# Latest evaluation per setup", "",
          "listed in the folder's `outliers.txt` with its reason, explained in `stats-NOTE.txt`) is left out of "
          "`stats.md` and of every figure and table derived from this file; `stats.with-outlier.md` keeps the original. "
          "Variant sweeps of an arm (`ARM_SUFFIX`, e.g. `klastospc-nosticky`) are not listed.", "",
+         "**Pass `0/N (accepted)`**: every repeat ran to the end but left pods unscheduled, so CL2's status check "
+         "failed; a person accepted the sweep as the setup's result (the folder's `accepted-unscheduled.txt`, quoted "
+         "in Notes). Its latencies cover the scheduled pods only.", "",
          "| Exp | Setup | Arm | Current folder | Campaign | Pass | Pod POST mean | Pod CREATE webhooks | Notes | Newer invalid sweep |",
          "|---|---|---|---|---|---|---|---|---|---|"]
 for (num, arm) in sorted(setups):
