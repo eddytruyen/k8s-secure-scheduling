@@ -221,9 +221,15 @@ def note(s):
 
 
 def pass_col(s):
+    # An accepted sweep (unscheduled pods) keeps its CL2 pass count and "(accepted)" even with outliers excluded,
+    # so the column never reads like a clean pass: 0/4 of 5 (accepted) = 0 CL2 passes over the 4 kept repeats.
+    accepted = s["accepted"] and s["pass"][0] != s["pass"][1]
     if s["outliers"] and s["repeats"]:
-        return "%d/%d" % (s["repeats"] - len(s["outliers"]), s["repeats"])
-    if s["accepted"] and s["pass"][0] != s["pass"][1]:
+        kept = s["repeats"] - len(s["outliers"])
+        if accepted:
+            return "%d/%d of %d (accepted)" % (s["pass"][0], kept, s["repeats"])
+        return "%d/%d" % (kept, s["repeats"])
+    if accepted:
         return "%d/%d (accepted)" % s["pass"]
     return "%d/%d" % s["pass"]
 
@@ -249,7 +255,8 @@ lines = ["# Latest evaluation per setup", "",
          "Variant sweeps of an arm (`ARM_SUFFIX`, e.g. `klastospc-nosticky`) are not listed.", "",
          "**Pass `0/N (accepted)`**: every repeat ran to the end but left pods unscheduled, so CL2's status check "
          "failed; a person accepted the sweep as the setup's result (the folder's `accepted-unscheduled.txt`, quoted "
-         "in Notes). Its latencies cover the scheduled pods only.", "",
+         "in Notes). Its latencies cover the scheduled pods only. With outlier repeats excluded it reads "
+         "`0/K of N (accepted)`: 0 CL2 passes over the K repeats kept, of N.", "",
          "| Exp | Setup | Arm | Current folder | Campaign | Pass | Pod POST mean | Pod CREATE webhooks | Notes | Newer invalid sweep |",
          "|---|---|---|---|---|---|---|---|---|---|"]
 for (num, arm) in sorted(setups):
