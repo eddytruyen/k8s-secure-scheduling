@@ -2,6 +2,8 @@ apiVersion: v1
 kind: Pod
 metadata:
   generateName: klastos-eu-a-
+  annotations:
+    data-sovereignty: eu
   labels:
     appgroup.diktyo.x-k8s.io: eu-app
     appgroup.diktyo.x-k8s.io.workload: eu-workload-a
