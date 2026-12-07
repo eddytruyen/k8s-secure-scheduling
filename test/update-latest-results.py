@@ -56,6 +56,17 @@ def accepted_unscheduled(folder):
 # per line: "<repeat number> <reason>" ('#' starts a comment), next to stats-NOTE.txt (the explanation), stats.md /
 # stats.csv recomputed over the remaining repeats, and stats.with-outlier.md / .csv (the originals over all repeats).
 # The Pass column then reads <non-outlier repeats>/<all repeats>, e.g. 4/5, and Notes names the excluded repeat.
+# A campaign log dir may hold APPCLASS-VARIANT.txt (written by a campaign that ran another AppClass operator, e.g. the
+# klastos appclass-derivation branch: the derivation-language AppInfoDefinitions on
+# decomads/appclasscontroller-derivation). '#' starts a comment; the text is added to the Notes of its KLASTOS sweeps.
+def appclass_variant(logdir):
+    f = os.path.join(logdir, "APPCLASS-VARIANT.txt")
+    if not os.path.exists(f):
+        return None
+    txt = " ".join(l.split("#", 1)[0].strip() for l in open(f, errors="replace"))
+    return " ".join(txt.split()) or None
+
+
 def outliers(folder):
     f = os.path.join(a.results, folder or "", "outliers.txt")
     out = []
@@ -161,6 +172,7 @@ for d in sorted(glob.glob(os.path.expanduser(a.logs_glob))):
         sweeps.append({"num": int(m.group(1)), "desc": m.group(3).replace("_", " "), "arm": m.group(4),
                        "stamp": stamp, "folder": folder, "valid": valid, "why": ", ".join(why),
                        "pass": pass_rate, "outliers": outliers(folder), "accepted": accepted,
+                       "appclass": appclass_variant(d),
                        "repeats": len(glob.glob(os.path.join(a.results, folder or "", "repeat-*.log"))),
                        "adm_path": os.path.join(d, "admission-" + os.path.basename(f)[len("sweep-"):-len(".log")] + ".txt")})
         sweeps[-1]["adm"] = admission(sweeps[-1]["adm_path"])
@@ -219,6 +231,8 @@ def note(s):
             n.append("UCSS image from main after PR #106 (no #104)")
         else:
             n.append("post UCSS fix (PR #104)" if s["stamp"] >= UCSS_FIX_FROM else "pre UCSS fix")
+    if s["arm"].startswith("klastos") and s["appclass"]:
+        n.append("AppClass: " + s["appclass"])
     for r, why in s["outliers"]:
         n.append("outlier repeat %d excluded%s" % (r, (": " + why) if why else ""))
     if s["accepted"] and s["pass"] and s["pass"][0] != s["pass"][1]:
