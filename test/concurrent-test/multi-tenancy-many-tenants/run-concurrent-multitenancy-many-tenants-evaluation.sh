@@ -19,6 +19,12 @@
 #            named: the true-isolation idiom, which UCSS pre-compiles into one dedicated node per tenant class
 #            (Nestor-paper class-scheduling-operator DESIGN.md 1c), so the tenants skip the interclass release path.
 #            apply-step-policy.sh <prefix> <G> <S> precompiled.
+#   klastospin KLASTOS stack, the same two terms both STRICT, classSelector All, on kubernetes.io/hostname without an
+#            NSP: the isolation idiom that UCSS (v1.12.1 + Nestor-paper PR #162) pins once a tenant has landed on its
+#            node, after which the tenant's pods release as ordinary topology pods. Differs from klastos only in the
+#            strictness of the Same term. apply-step-policy.sh <prefix> <G> <S> pinned. After each measured pass the
+#            step's [Pins] log lines of UCSS are counted into pins.txt; a step without a frozen pin ran entirely on
+#            the interclass path and is not a valid klastospin measurement.
 #   kyverno  Kyverno stack. Label tenant-isolation/tenant=<namespace>, a REQUIRED pod anti-affinity against labelled
 #            pods of other tenants (experiment 8's term) and a PREFERRED pod affinity to the own tenant's pods.
 #            One policy for all tenants. klastos experiment1/kyverno-baseline/policies/multi-tenancy-many-tenants.yaml.
@@ -71,10 +77,10 @@ if [ -z "$ARM" ]; then
     echo "RUN_BASELINE=true: this experiment has no reactive Gatekeeper arm; use ARM=kyverno or ARM=gkinj" >&2; exit 1
   else ARM=klastos; fi
 fi
-case "$ARM" in klastos|klastospc|kyverno|gkinj) ;; *) echo "ARM must be klastos, klastospc, kyverno or gkinj" >&2; exit 1 ;; esac
+case "$ARM" in klastos|klastospc|klastospin|kyverno|gkinj) ;; *) echo "ARM must be klastos, klastospc, klastospin, kyverno or gkinj" >&2; exit 1 ;; esac
 # KL: the arm runs on the KLASTOS stack; CSC_VARIANT: the CSC of apply-step-policy.sh
 KL=false; CSC_VARIANT=reactive
-case "$ARM" in klastos) KL=true ;; klastospc) KL=true; CSC_VARIANT=precompiled ;; esac
+case "$ARM" in klastos) KL=true ;; klastospc) KL=true; CSC_VARIANT=precompiled ;; klastospin) KL=true; CSC_VARIANT=pinned ;; esac
 for m in $MT14_MODES; do case "$m" in cold|warm) ;; *) echo "MT14_MODES: cold and/or warm, got '$m'" >&2; exit 1 ;; esac; done
 for G in $MT14_GROUPS; do
   [ $((MT14_TOTAL_PODS % G)) -eq 0 ] && [ $((MT14_TOTAL_PODS / G)) -ge 2 ] \
@@ -94,14 +100,14 @@ log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 if [ "$DRY_RUN" = true ]; then
   echo "DRY-RUN: arm $ARM, modes: $MT14_MODES, tenants: $MT14_GROUPS, $MT14_TOTAL_PODS pods per step"
   case "$ARM" in
-    klastos|klastospc) echo "DRY-RUN: once: $HARNESS_DIR/apply-shared-policy.sh (AppInfoDefinition)" ;;
+    klastos|klastospc|klastospin) echo "DRY-RUN: once: $HARNESS_DIR/apply-shared-policy.sh (AppInfoDefinition)" ;;
     kyverno) echo "DRY-RUN: once: $KYVERNO_DIR/apply-policy.sh $USE_CASE" ;;
     gkinj)   echo "DRY-RUN: once: $GKI_DIR/apply-policy.sh $USE_CASE" ;;
   esac
   for mode in $MT14_MODES; do for G in $MT14_GROUPS; do
     S=$((MT14_TOTAL_PODS / G))
     echo "DRY-RUN: step $ARM-$mode-g$G: $G tenants x $S pods ($(( (S + 1) / 2 )) a + $((S / 2)) b), namespaces mt14-${mode:0:1}<HHMMSS>-g1..g$G" \
-         "$(case "$ARM" in klastos|klastospc) echo "+ apply-step-policy.sh (AppClass, $CSC_VARIANT CSC, $G AppGroups)" ;; gkinj) echo "+ apply-tenant-mutations.sh ($G Assigns)" ;; esac)"
+         "$(case "$ARM" in klastos|klastospc|klastospin) echo "+ apply-step-policy.sh (AppClass, $CSC_VARIANT CSC, $G AppGroups)" ;; gkinj) echo "+ apply-tenant-mutations.sh ($G Assigns)" ;; esac)"
     [ "$mode" = warm ] && echo "DRY-RUN:   warm-up CL2 pass (not measured), wait for its pods to be gone, settle ${WARMUP_SETTLE_SECONDS}s"
     echo "DRY-RUN:   measured CL2 pass with the e2e-latency watcher; isolation check; delete the namespaces"
   done; done
@@ -116,7 +122,7 @@ preflight() {
   [ -d "$HARNESS_DIR" ] || { echo "Preflight failed: $HARNESS_DIR not found (KLASTOS_REPO=$KLASTOS_REPO)" >&2; return 1; }
   local k=false; present kube-system pod/unified-operator && k=true
   case "$ARM" in
-    klastos|klastospc)
+    klastos|klastospc|klastospin)
       [ "$k" = true ] || { echo "Preflight failed: the KLASTOS stack (unified-operator) is not deployed" >&2; return 1; }
       present kube-system deployment/csi-admission || { echo "Preflight failed: csi-admission (Profile 2) is not deployed" >&2; return 1; }
       local other
@@ -283,6 +289,16 @@ print("ISOLATION " + ("OK" if not shared and len(node) == want else "VIOLATED"))
 PYCHECK
 }
 
+# klastospin: how many of the step's G tenant classes UCSS pinned during the measured pass (its [Pins] log lines,
+# from logs/ucss.log). The pins.txt line is informational; the step does not fail on it.
+report_pins() {  # report_pins <dir> <G>
+  local f="$1/logs/ucss.log" frozen
+  frozen=$(grep -F "[Pins]" "$f" 2>/dev/null | grep -oE "frozen [^ ]+" | sort -u | wc -l)
+  { echo "pins: $frozen of $2 tenant classes frozen during the measured pass"
+    grep -F "[Pins]" "$f" 2>/dev/null | tail -3; } | tee "$1/pins.txt"
+  [ "$frozen" -gt 0 ] || echo "WARNING: no pin formed: the step ran on the interclass path" | tee -a "$1/pins.txt"
+}
+
 # --- run ------------------------------------------------------------------------------------------
 preflight
 RESULT_ROOT="$TEST_DIR/result/use-case/concurrent-multitenancy-many-tenants-$ARM-evaluation-$(date +%Y%m%d-%H%M%S)"
@@ -291,7 +307,7 @@ mkdir -p "$RESULT_ROOT"
   echo "arm: $ARM"; echo "modes: $MT14_MODES"; echo "tenants: $MT14_GROUPS"; echo "pods_per_step: $MT14_TOTAL_PODS"
   echo "cl2_uniform_qps: ${CL2_UNIFORM_QPS:-default}"; echo "wait_timeout: $MT14_WAIT_TIMEOUT"; echo "warmup_settle_seconds: $WARMUP_SETTLE_SECONDS"
   case "$ARM" in
-    klastos|klastospc) kubectl -n kube-system get pods unified-operator appclass-operator -o jsonpath='{range .items[*]}{.metadata.name}: {.status.containerStatuses[0].imageID}{"\n"}{end}' 2>/dev/null
+    klastos|klastospc|klastospin) kubectl -n kube-system get pods unified-operator appclass-operator -o jsonpath='{range .items[*]}{.metadata.name}: {.status.containerStatuses[0].imageID}{"\n"}{end}' 2>/dev/null
              kubectl -n kube-system get pods -l app=csi-admission -o jsonpath='{range .items[*]}{.metadata.name}: {.status.containerStatuses[0].imageID}{"\n"}{end}' 2>/dev/null ;;
     kyverno) kubectl -n kyverno get deployment kyverno-admission-controller -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}' ;;
     gkinj)   kubectl -n gatekeeper-system get deployment gatekeeper-controller-manager -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}' ;;
@@ -314,7 +330,7 @@ cleanup() {
   log "cleanup: namespaces mt14-*, $ARM policy"
   delete_namespaces mt14-
   case "$ARM" in
-    klastos|klastospc) "$HARNESS_DIR/delete-step-policy.sh" >/dev/null 2>&1 || true
+    klastos|klastospc|klastospin) "$HARNESS_DIR/delete-step-policy.sh" >/dev/null 2>&1 || true
              "$HARNESS_DIR/delete-shared-policy.sh" >/dev/null 2>&1 || true ;;
     kyverno) "$KYVERNO_DIR/delete-policy.sh" "$USE_CASE" >/dev/null 2>&1 || true ;;
     gkinj)   "$GKI_DIR/delete-policy.sh" "$USE_CASE" >/dev/null 2>&1 || true ;;
@@ -325,7 +341,7 @@ trap cleanup EXIT
 # leftovers of a killed run would share the cluster with this one
 delete_namespaces mt14-
 case "$ARM" in
-  klastos|klastospc) "$HARNESS_DIR/apply-shared-policy.sh" ;;
+  klastos|klastospc|klastospin) "$HARNESS_DIR/apply-shared-policy.sh" ;;
   kyverno) "$KYVERNO_DIR/apply-policy.sh" "$USE_CASE" ;;
   gkinj)   "$GKI_DIR/delete-tenant-mutations.sh"; "$GKI_DIR/apply-policy.sh" "$USE_CASE" ;;
 esac
@@ -351,7 +367,7 @@ for mode in $MT14_MODES; do
     if ! {
       create_namespaces "$PREFIX" "$G"
       case "$ARM" in
-        klastos|klastospc) "$HARNESS_DIR/apply-step-policy.sh" "$PREFIX" "$G" "$S" "$CSC_VARIANT" ;;
+        klastos|klastospc|klastospin) "$HARNESS_DIR/apply-step-policy.sh" "$PREFIX" "$G" "$S" "$CSC_VARIANT" ;;
         gkinj)   "$GKI_DIR/apply-tenant-mutations.sh" "$PREFIX" "$G" ;;
       esac
     } > "$STEP_DIR/setup.log" 2>&1; then
@@ -385,12 +401,13 @@ for mode in $MT14_MODES; do
       check_isolation "$STEP_DIR" "$PREFIX" "$TOTAL" | sed 's/^/    /'
       grep -q "^ISOLATION OK" "$STEP_DIR/isolation.txt" || ok=false
       [ "$KL" != true ] || capture_klastos_logs "$STEP_DIR" "$SINCE"
+      [ "$ARM" != klastospin ] || report_pins "$STEP_DIR" "$G" | sed 's/^/    /'
     fi
 
     # teardown of the step, not measured
     delete_namespaces "$PREFIX"
     case "$ARM" in
-      klastos|klastospc) "$HARNESS_DIR/delete-step-policy.sh" >> "$STEP_DIR/setup.log" 2>&1 || true ;;
+      klastos|klastospc|klastospin) "$HARNESS_DIR/delete-step-policy.sh" >> "$STEP_DIR/setup.log" 2>&1 || true ;;
       gkinj)   "$GKI_DIR/delete-tenant-mutations.sh" >> "$STEP_DIR/setup.log" 2>&1 || true ;;
     esac
     [ "$ok" = true ] || FAILED_STEPS="$FAILED_STEPS $STEP"
