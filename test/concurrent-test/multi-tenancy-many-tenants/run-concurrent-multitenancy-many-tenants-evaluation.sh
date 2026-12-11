@@ -292,9 +292,11 @@ PYCHECK
 # klastospin: how many of the step's G tenant classes UCSS pinned during the measured pass (its [Pins] log lines,
 # from logs/ucss.log). The pins.txt line is informational; the step does not fail on it.
 report_pins() {  # report_pins <dir> <G>
-  local f="$1/logs/ucss.log" frozen
-  frozen=$(grep -F "[Pins]" "$f" 2>/dev/null | grep -oE "frozen [^ ]+" | sort -u | wc -l)
-  { echo "pins: $frozen of $2 tenant classes frozen during the measured pass"
+  local f="$1/logs/ucss.log" frozen unfrozen
+  # "[Pins] v<n> frozen <class>:" ("unfrozen" lines also contain "frozen ", hence the version prefix)
+  frozen=$(grep -F "[Pins]" "$f" 2>/dev/null | grep -oE "v[0-9]+ frozen [^ ]+" | cut -d" " -f3 | sort -u | wc -l)
+  unfrozen=$(grep -F "[Pins]" "$f" 2>/dev/null | grep -cE "v[0-9]+ unfrozen " || true)
+  { echo "pins: $frozen of $2 tenant classes frozen during the measured pass ($unfrozen unfreeze events)"
     grep -F "[Pins]" "$f" 2>/dev/null | tail -3; } | tee "$1/pins.txt"
   [ "$frozen" -gt 0 ] || echo "WARNING: no pin formed: the step ran on the interclass path" | tee -a "$1/pins.txt"
 }
