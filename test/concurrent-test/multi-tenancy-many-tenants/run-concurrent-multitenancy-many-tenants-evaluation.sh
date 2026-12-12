@@ -299,7 +299,7 @@ report_pins() {  # report_pins <dir> <G>
   frozen=$(grep -F "[Pins]" "$f" 2>/dev/null | grep -oE "v[0-9]+ frozen [^ ]+" | cut -d" " -f3 | sort -u | wc -l || true)
   unfrozen=$(grep -F "[Pins]" "$f" 2>/dev/null | grep -cE "v[0-9]+ unfrozen " || true)
   { echo "pins: $frozen of $2 tenant classes frozen during the measured pass ($unfrozen unfreeze events)"
-    grep -F "[Pins]" "$f" 2>/dev/null | tail -3; } | tee "$1/pins.txt"
+    { grep -F "[Pins]" "$f" 2>/dev/null || true; } | tail -3; } | tee "$1/pins.txt"
   [ "$frozen" -gt 0 ] || echo "WARNING: no pin formed: the step ran on the interclass path" | tee -a "$1/pins.txt"
 }
 
