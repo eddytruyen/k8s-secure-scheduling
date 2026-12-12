@@ -294,7 +294,9 @@ PYCHECK
 report_pins() {  # report_pins <dir> <G>
   local f="$1/logs/ucss.log" frozen unfrozen
   # "[Pins] v<n> frozen <class>:" ("unfrozen" lines also contain "frozen ", hence the version prefix)
-  frozen=$(grep -F "[Pins]" "$f" 2>/dev/null | grep -oE "v[0-9]+ frozen [^ ]+" | cut -d" " -f3 | sort -u | wc -l)
+  # "|| true": under pipefail a log with no frozen line (e.g. the captured window starts after the pins
+  # formed) would otherwise fail the assignment and, with set -e, kill the whole run (seen 2026-12-12)
+  frozen=$(grep -F "[Pins]" "$f" 2>/dev/null | grep -oE "v[0-9]+ frozen [^ ]+" | cut -d" " -f3 | sort -u | wc -l || true)
   unfrozen=$(grep -F "[Pins]" "$f" 2>/dev/null | grep -cE "v[0-9]+ unfrozen " || true)
   { echo "pins: $frozen of $2 tenant classes frozen during the measured pass ($unfrozen unfreeze events)"
     grep -F "[Pins]" "$f" 2>/dev/null | tail -3; } | tee "$1/pins.txt"
