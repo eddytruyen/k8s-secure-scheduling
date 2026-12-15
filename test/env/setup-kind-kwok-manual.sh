@@ -27,6 +27,23 @@ KWOK_VERSION="${KWOK_VERSION:-v0.8.0}"
 NODE_IMAGE="${NODE_IMAGE:-kindest/node:v1.29.2}"
 CLUSTER_NAME="${CLUSTER_NAME:-secure-sched}"
 
+# ETCD_ON_TMPFS=true (default) puts etcd's data directory on the kind node's
+# tmpfs /tmp (kubeadm etcd.local.dataDir=/tmp/etcd) instead of /var/lib/etcd.
+# WHY: on this host /var inside the node is a Docker volume on /dev/vdb1, an
+# OpenStack-attached network volume. dd oflag=dsync with etcd-sized 2300-byte
+# writes measured 3-31 ms per synchronous write on it (and on the root disk,
+# vda1, which is OpenStack-backed too), where a local disk takes well under
+# 1 ms. That fsync latency produces the ~1 minute etcd stalls (etcd request
+# p99 0.02 s -> 2-4 s) seen mid-sweep: outlier repeats, kube-scheduler
+# leader-election losses and apiserver /livez failures.
+# TRADE-OFF: etcd loses its durability. If the kind node container restarts
+# (docker or host reboot) the cluster state is gone and the cluster must be
+# rebuilt - fine for a disposable benchmark cluster. It uses RAM (about
+# 0.5-1 GB for these runs; the node tmpfs is capped at 50% of host RAM). It
+# applies equally to the baseline and KLASTOS arms; state it in the paper's
+# setup section. Set ETCD_ON_TMPFS=false to keep etcd on disk.
+ETCD_ON_TMPFS="${ETCD_ON_TMPFS:-true}"
+
 # When true, Step 7 bootstraps the Prometheus-operator stack (CRDs,
 # operator, Prometheus CR, Grafana) via a throwaway zero-pod ClusterLoader2
 # pass (see bootstrap-prometheus-noop.yaml) and applies the
@@ -39,6 +56,7 @@ SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
 echo "=== KWOK benchmark cluster (manual sequence) ==="
 echo "CLUSTER_NAME=$CLUSTER_NAME  CONTROL_PLANE_NODES=$CONTROL_PLANE_NODES  FAKE_NODES=$FAKE_NODES"
 echo "GATEKEEPER_VERSION=$GATEKEEPER_VERSION  KWOK_VERSION=$KWOK_VERSION  NODE_IMAGE=$NODE_IMAGE"
+echo "ETCD_ON_TMPFS=$ETCD_ON_TMPFS"
 echo ""
 
 # --- Step 1: kind cluster, with the control-plane metrics bind-address
@@ -54,6 +72,11 @@ for ((i = 0; i < CONTROL_PLANE_NODES; i++)); do
 "
 done
 
+etcd_datadir_yaml=""
+if [ "$ETCD_ON_TMPFS" = true ]; then
+  etcd_datadir_yaml="      dataDir: /tmp/etcd"
+fi
+
 cat <<EOF | kind create cluster --config=- --wait=90s --name "$CLUSTER_NAME"
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
@@ -67,6 +90,7 @@ kubeadmConfigPatches:
     local:
       extraArgs:
         listen-metrics-urls: http://0.0.0.0:2381
+${etcd_datadir_yaml}
   scheduler:
     extraArgs:
       bind-address: 0.0.0.0
@@ -78,6 +102,17 @@ ${nodes_yaml}
 EOF
 
 kubectl config use-context "kind-${CLUSTER_NAME}"
+
+# --- Step 1a: confirm where etcd actually landed. An unnoticed fallback to
+# /var/lib/etcd would bring the stalls back, so fail loudly. ---
+if [ "$ETCD_ON_TMPFS" = true ]; then
+  etcd_fs=$(docker exec "${CLUSTER_NAME}-control-plane" sh -c 'df --output=fstype /tmp/etcd | tail -n 1' 2>/dev/null || true)
+  if [ "$etcd_fs" != "tmpfs" ]; then
+    echo "ERROR: ETCD_ON_TMPFS=true but /tmp/etcd is on '${etcd_fs:-missing}', not tmpfs" >&2
+    exit 1
+  fi
+  echo "[*] etcd data directory is on tmpfs (/tmp/etcd)"
+fi
 
 # --- Step 1b: widen the kube-apiserver liveness probe so a transient etcd
 # fsync stall cannot get a healthy apiserver SIGKILLed mid-sweep (exit 137,
