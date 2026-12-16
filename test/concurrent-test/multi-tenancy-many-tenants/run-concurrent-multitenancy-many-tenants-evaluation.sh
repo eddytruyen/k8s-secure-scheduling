@@ -242,15 +242,50 @@ settle() {
   sleep "$WARMUP_SETTLE_SECONDS"
 }
 
+# The operator logs are FOLLOWED during the measured pass (start_klastos_log_follow, kubectl logs -f from the
+# pass's start) instead of read once afterwards: UCSS and the AppClass operator log enough that the kubelet rotates
+# their container log (10 MiB) several times per hour, and a one-off `kubectl logs --since-time` reads only the
+# current file. Seen 2026-12-16 (experiment 14 derivation run): logs/ucss.log and appclass.log of a step started
+# ~1 min after measured_start, so pins.txt counted 25 of 100 pinned tenants where all 100 were pinned. A follow
+# stream continues across rotation. A log the follow did not produce (e.g. the pod was not up yet) falls back to
+# the one-off read below.
+KL_FOLLOW_PIDS=""
+start_klastos_log_follow() {  # start_klastos_log_follow <dir> <since>; sets KL_FOLLOW_PIDS
+  local d="$1/logs" since="$2" sp
+  mkdir -p "$d"
+  kubectl -n kube-system logs -f unified-operator --since-time="$since" > "$d/ucss.log" 2>/dev/null &
+  KL_FOLLOW_PIDS="$!"
+  kubectl -n kube-system logs -f appclass-operator --since-time="$since" --timestamps > "$d/appclass.log" 2>/dev/null &
+  KL_FOLLOW_PIDS="$KL_FOLLOW_PIDS $!"
+  kubectl -n kube-system logs -f -l app=csi-admission --prefix --max-log-requests 20 --tail=-1 \
+      --since-time="$since" --timestamps > "$d/webhook.log" 2>/dev/null &
+  KL_FOLLOW_PIDS="$KL_FOLLOW_PIDS $!"
+  sp=$(kubectl -n diktyo get pods -l component=scheduler --no-headers -o custom-columns=N:.metadata.name 2>/dev/null | head -1)
+  if [ -n "$sp" ]; then
+    kubectl -n diktyo logs -f "$sp" --since-time="$since" --timestamps > "$d/scheduler.log" 2>/dev/null &
+    KL_FOLLOW_PIDS="$KL_FOLLOW_PIDS $!"
+  fi
+}
+stop_klastos_log_follow() {  # let the streams catch up with the last lines, then stop them
+  [ -n "$KL_FOLLOW_PIDS" ] || return 0
+  sleep 3
+  local p
+  for p in $KL_FOLLOW_PIDS; do kill "$p" 2>/dev/null || true; done
+  for p in $KL_FOLLOW_PIDS; do wait "$p" 2>/dev/null || true; done
+  KL_FOLLOW_PIDS=""
+}
+
 capture_klastos_logs() {  # capture_klastos_logs <dir> <since>
   local d="$1/logs" since="$2" sp
   mkdir -p "$d"
-  kubectl -n kube-system logs unified-operator --since-time="$since" > "$d/ucss.log" 2>/dev/null || true
-  kubectl -n kube-system logs appclass-operator --since-time="$since" --timestamps > "$d/appclass.log" 2>/dev/null || true
-  kubectl -n kube-system logs -l app=csi-admission --prefix --max-log-requests 20 --tail=-1 \
+  stop_klastos_log_follow
+  # fallback: a one-off read for any log the follow left empty
+  [ -s "$d/ucss.log" ] || kubectl -n kube-system logs unified-operator --since-time="$since" > "$d/ucss.log" 2>/dev/null || true
+  [ -s "$d/appclass.log" ] || kubectl -n kube-system logs appclass-operator --since-time="$since" --timestamps > "$d/appclass.log" 2>/dev/null || true
+  [ -s "$d/webhook.log" ] || kubectl -n kube-system logs -l app=csi-admission --prefix --max-log-requests 20 --tail=-1 \
       --since-time="$since" --timestamps > "$d/webhook.log" 2>/dev/null || true
   sp=$(kubectl -n diktyo get pods -l component=scheduler --no-headers -o custom-columns=N:.metadata.name 2>/dev/null | head -1)
-  [ -z "$sp" ] || kubectl -n diktyo logs "$sp" --since-time="$since" --timestamps > "$d/scheduler.log" 2>/dev/null || true
+  [ -z "$sp" ] || [ -s "$d/scheduler.log" ] || kubectl -n diktyo logs "$sp" --since-time="$since" --timestamps > "$d/scheduler.log" 2>/dev/null || true
   # CSI size at the end of the pass: it grows with tenant classes x nodes, and has to fit one etcd request (1.5 MiB)
   kubectl get csi cluster-scheduling-info -o json 2>/dev/null | wc -c > "$d/csi-bytes.txt" || true
   return 0
@@ -294,8 +329,9 @@ PYCHECK
 report_pins() {  # report_pins <dir> <G>
   local f="$1/logs/ucss.log" frozen unfrozen
   # "[Pins] v<n> frozen <class>:" ("unfrozen" lines also contain "frozen ", hence the version prefix)
-  # "|| true": under pipefail a log with no frozen line (e.g. the captured window starts after the pins
-  # formed) would otherwise fail the assignment and, with set -e, kill the whole run (seen 2026-12-12)
+  # "|| true": under pipefail a log with no frozen line would otherwise fail the assignment and, with set -e,
+  # kill the whole run (seen 2026-12-12, when the captured window started after the pins formed; the logs are
+  # now followed from the start of the pass, see capture_klastos_logs)
   frozen=$(grep -F "[Pins]" "$f" 2>/dev/null | grep -oE "v[0-9]+ frozen [^ ]+" | cut -d" " -f3 | sort -u | wc -l || true)
   unfrozen=$(grep -F "[Pins]" "$f" 2>/dev/null | grep -cE "v[0-9]+ unfrozen " || true)
   { echo "pins: $frozen of $2 tenant classes frozen during the measured pass ($unfrozen unfreeze events)"
@@ -331,6 +367,7 @@ echo "Results:      $RESULT_ROOT"
 echo ""
 
 cleanup() {
+  stop_klastos_log_follow
   log "cleanup: namespaces mt14-*, $ARM policy"
   delete_namespaces mt14-
   case "$ARM" in
@@ -401,6 +438,7 @@ for mode in $MT14_MODES; do
       echo "measured_start: $SINCE" >> "$STEP_DIR/step.txt"
       measured() { cl2 "$STEP_DIR" "$ARM"; }
       start_placement_watch "$STEP_DIR"
+      [ "$KL" != true ] || start_klastos_log_follow "$STEP_DIR" "$SINCE"
       concurrent_run_step "$STEP_DIR" "$TOTAL" "$THRESHOLD" measured || ok=false
       check_isolation "$STEP_DIR" "$PREFIX" "$TOTAL" | sed 's/^/    /'
       grep -q "^ISOLATION OK" "$STEP_DIR/isolation.txt" || ok=false
