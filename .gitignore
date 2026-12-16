@@ -13,3 +13,13 @@ test/minikube-overheads/deps/dbt3
 
 __pycache__/
 *.py[cod]
+
+# Fixed scratch paths of the test drivers: run-campaign-n1000.sh (klastos) clears them before every sweep
+# and each sweep copies them into its repeat folders, so they are never results themselves.
+test/result/use-case/data-sovereignty-klastos-test/
+test/result/use-case/data-sovereignty-test/
+test/result/use-case/multi-tenancy-klastos-test/
+test/result/use-case/multi-tenancy-test/
+test/result/use-case/appclass-plugin-test/
+test/result/use-case/workload-security-rings-klastos-test/
+test/result/use-case/workload-security-rings-test/
