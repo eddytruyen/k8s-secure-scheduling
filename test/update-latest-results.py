@@ -24,6 +24,11 @@ UCSS_106_FROM = "20261109-121834"
 # 2026-12-02; pins after landing). The first full KLASTOS campaign on it is 20261205-222517; the 2026-12-02 smoke test
 # logs were moved out of the campaign glob.
 UCSS_V1121_FROM = "20261202-000000"
+# KLASTOS-arm sweeps from campaign log dirs >= this stamp ran with UCSS v1.13.0 (tag ucss/v1.13.0 = Nestor-paper
+# acbf109, PR #167: CSI generation stamp, TODO 117), image decomads/ucsss:latest c907eda61c9d built 2026-12-15 from
+# Nestor-paper c3a2d27 (appclass_operator-derivation; its UCSS code is identical to the tag). First campaign:
+# 20261215-230631 (experiment 14 derivation run).
+UCSS_V1130_FROM = "20261215-230631"
 # KLASTOS-arm setups left out of the table. Empty since 2026-11-18 (decided by the experiment owner): the reactive
 # KLASTOS arm of the anti-affinity use cases (3, 4, 8, 9), hidden until then "until the UCSS interclass release path
 # is fixed", is reported again, next to the pre-compiled arm (klastospc) of 8 and 9.
@@ -230,7 +235,9 @@ for s in sweeps:
 def note(s):
     n = []
     if s["arm"] == "klastos":
-        if s["stamp"] >= UCSS_V1121_FROM:
+        if s["stamp"] >= UCSS_V1130_FROM:
+            n.append("UCSS v1.13.0")
+        elif s["stamp"] >= UCSS_V1121_FROM:
             n.append("UCSS v1.12.1")
         elif s["stamp"] >= UCSS_106_FROM:
             n.append("UCSS image from main after PR #106 (no #104)")
