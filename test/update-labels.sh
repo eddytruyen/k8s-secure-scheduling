@@ -24,6 +24,23 @@ function unlabel_nodes {
 }
 
 # Initiate list of worker nodes
+# Nodes that get the same labels are labelled together, one kubectl call per 200 nodes instead of one per node
+# (minutes on a 1000- or 3000-node cluster, experiment 15). The assignment is unchanged: node i gets value i % n.
+declare -A GROUP
+add_to_group() { GROUP["$1"]+="$2 "; }
+label_groups() {
+    local labels k
+    local -a in_group
+    for labels in "${!GROUP[@]}"; do
+        read -ra in_group <<<"${GROUP[$labels]}"
+        for ((k = 0; k < ${#in_group[@]}; k += 200)); do
+            # shellcheck disable=SC2086
+            kubectl label nodes "${in_group[@]:k:200}" $labels --overwrite >/dev/null || exit 1
+        done
+        echo "    labelled ${#in_group[@]} nodes: $labels"
+    done
+}
+
 nodes=$(kubectl get nodes -l !node-role.kubernetes.io/control-plane -o json | jq -r '.items[].metadata.name')
 readarray -t nodes <<<"${nodes}"
 
@@ -35,7 +52,7 @@ if [ "$DELETE" = false ]; then
         'data-sovereignty')
             for node in "${nodes[@]}"
             do
-                kubectl label nodes ${node} topology.kubernetes.io/region=${REGIONS[${i} % 3]} --overwrite
+                add_to_group "topology.kubernetes.io/region=${REGIONS[${i} % 3]}" "${node}"
                 i=$((i+1))
             done
             ;;
@@ -51,14 +68,14 @@ if [ "$DELETE" = false ]; then
                 # classschedulingconstraints-crd.yaml) — it cannot reference
                 # a bare custom label directly. The Gatekeeper baseline
                 # keeps reading the original bare "tenant" label unchanged.
-                kubectl label nodes ${node} tenant=${TENANTS[${i} % 2]} topology.kubernetes.io/tenant=${TENANTS[${i} % 2]} --overwrite
+                add_to_group "tenant=${TENANTS[${i} % 2]} topology.kubernetes.io/tenant=${TENANTS[${i} % 2]}" "${node}"
                 i=$((i+1))
             done
             ;;
         'workload-security-rings')
             for node in "${nodes[@]}"
             do
-                kubectl label nodes ${node} security-ring=${SECURITY_RINGS[${i} % 2]} --overwrite
+                add_to_group "security-ring=${SECURITY_RINGS[${i} % 2]}" "${node}"
                 i=$((i+1))
             done
             ;;
@@ -67,6 +84,7 @@ if [ "$DELETE" = false ]; then
             exit 1
             ;;
     esac
+    label_groups
 else
     echo -e '[*] Remove node labels'
     case "$POLICY" in

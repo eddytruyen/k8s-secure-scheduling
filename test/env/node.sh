@@ -50,6 +50,12 @@ do
 END
 )
 
-  # apply the generated configuration to Kubernetes cluster
-  echo "$yaml" | kubectl apply -f -
+  # collect the nodes; they are applied 200 at a time below (one kubectl call per node took minutes for the
+  # 1000- and 3000-node clusters of experiment 15)
+  batch+="$yaml"$'\n---\n'
+  if (( i % 200 == 0 || i == $1 )); then
+    echo "$batch" | kubectl apply -f - >/dev/null || exit 1
+    echo "    nodes up to kwok-node-$i applied"
+    batch=""
+  fi
 done

@@ -206,9 +206,14 @@ for s in sweeps:
             csv_stamped += 1
 print("added the admission section to %d stats.md and %d stats.csv files" % (stamped, csv_stamped))
 
+# A setup is (experiment, arm), and for experiment 15 also its sub-setup: run-campaign-n1000.sh names those sweeps
+# "15/15 n<nodes> exp<k> <setup>", so each node count x original experiment gets its own row.
+def setup_key(s):
+    return (s["num"], s["desc"] if s["num"] == 15 else "", s["arm"])
+
 setups = {}
 for s in sweeps:
-    setups.setdefault((s["num"], s["arm"]), []).append(s)
+    setups.setdefault(setup_key(s), []).append(s)
 
 def note(s):
     n = []
@@ -245,7 +250,9 @@ lines = ["# Latest evaluation per setup", "",
          "A setup is an experiment x arm. **Current** = the newest sweep that finished and passed every repeat; a newer "
          "invalid sweep is shown in the last column. Folders are in this directory; `stats.md` has the aggregate table. "
          "Experiment numbers follow `run-campaign-n1000.sh` (the `/N` total in the log names changed from 10 to 12 to 13 "
-         "over time and is ignored).", "",
+         "over time and is ignored). Experiment 15 reruns experiments 1, 9, 10 and 12 on larger KWOK clusters: its Setup "
+         "column reads `n<nodes> exp<k> <setup of experiment k>`, one row per node count, experiment and arm "
+         "(`exp14-limit` is the expected failure that records the CSI size limit).", "",
          ("The KLASTOS arm of experiments %s is left out." % ", ".join(str(n) for n in sorted(EXCLUDED_KLASTOS))
           if EXCLUDED_KLASTOS else "No KLASTOS arm is left out."), "",
          "**Admission** is not in `stats.md`: the e2e latency there starts when the watcher first sees the pod, i.e. "
@@ -265,10 +272,10 @@ lines = ["# Latest evaluation per setup", "",
          "`0/K of N (accepted)`: 0 CL2 passes over the K repeats kept, of N.", "",
          "| Exp | Setup | Arm | Current folder | Campaign | Pass | Pod POST mean | Pod CREATE webhooks | Notes | Newer invalid sweep |",
          "|---|---|---|---|---|---|---|---|---|---|"]
-for (num, arm) in sorted(setups):
+for (num, sub, arm) in sorted(setups):
     if arm == "klastos" and num in EXCLUDED_KLASTOS:
         continue
-    lst = setups[(num, arm)]
+    lst = setups[(num, sub, arm)]
     valid = [s for s in lst if s["valid"]]
     cur = valid[-1] if valid else None
     newer_bad = [s for s in lst if not s["valid"] and (cur is None or s["stamp"] > cur["stamp"])]
