@@ -51,6 +51,14 @@ ETCD_ON_TMPFS="${ETCD_ON_TMPFS:-true}"
 # for why this works and what it replaces.
 BOOTSTRAP_PROMETHEUS="${BOOTSTRAP_PROMETHEUS:-false}"
 
+# KWOK_NO_DAEMONSETS=true keeps kind's two DaemonSets (kube-proxy, kindnet) off the fake KWOK nodes
+# (node affinity: type NotIn [kwok]); they then run only on the real control-plane node.
+# WHY: KWOK fakes a Running pod of each DaemonSet on every fake node, so the pod count grows by two per node
+# (about 2000 extra pods at 1000 nodes) and Prometheus scrapes every fake kube-proxy. On the 8 GB VM an idle
+# 1000-node cluster then left 630 MB free (ramp test 2026-12-17), too little for experiment 15. Default false:
+# the clusters of experiments 1-14 had these pods (2 per node, 200 at 100 nodes), so only experiment 15 uses it.
+KWOK_NO_DAEMONSETS="${KWOK_NO_DAEMONSETS:-false}"
+
 SCRIPT_DIR=$( cd -- "$( dirname -- "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )
 
 echo "=== KWOK benchmark cluster (manual sequence) ==="
@@ -150,6 +158,17 @@ kubectl apply -f "https://github.com/kubernetes-sigs/kwok/releases/download/${KW
 kubectl apply -f "https://github.com/kubernetes-sigs/kwok/releases/download/${KWOK_VERSION}/stage-fast.yaml"
 kubectl -n kube-system rollout status deploy/kwok-controller --timeout=60s
 echo ""
+
+# --- Step 5b: kube-proxy and kindnet off the fake nodes (KWOK_NO_DAEMONSETS) ---
+if [ "$KWOK_NO_DAEMONSETS" = true ]; then
+  echo "[*] Keep the kube-proxy and kindnet DaemonSets off the KWOK nodes"
+  for ds in kube-proxy kindnet; do
+    kubectl -n kube-system patch daemonset "$ds" --type merge -p \
+      '{"spec":{"template":{"spec":{"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"type","operator":"NotIn","values":["kwok"]}]}]}}}}}}}'
+    kubectl -n kube-system rollout status daemonset "$ds" --timeout=120s
+  done
+  echo ""
+fi
 
 # --- Step 6: fake nodes ---
 if [ "$FAKE_NODES" -gt 0 ]; then
