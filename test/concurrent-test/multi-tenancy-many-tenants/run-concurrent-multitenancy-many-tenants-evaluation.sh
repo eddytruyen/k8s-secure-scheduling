@@ -324,19 +324,12 @@ print("ISOLATION " + ("OK" if not shared and len(node) == want else "VIOLATED"))
 PYCHECK
 }
 
-# klastospin: how many of the step's G tenant classes UCSS pinned during the measured pass (its [Pins] log lines,
-# from logs/ucss.log). The pins.txt line is informational; the step does not fail on it.
-report_pins() {  # report_pins <dir> <G>
-  local f="$1/logs/ucss.log" frozen unfrozen
-  # "[Pins] v<n> frozen <class>:" ("unfrozen" lines also contain "frozen ", hence the version prefix)
-  # "|| true": under pipefail a log with no frozen line would otherwise fail the assignment and, with set -e,
-  # kill the whole run (seen 2026-12-12, when the captured window started after the pins formed; the logs are
-  # now followed from the start of the pass, see capture_klastos_logs)
-  frozen=$(grep -F "[Pins]" "$f" 2>/dev/null | grep -oE "v[0-9]+ frozen [^ ]+" | cut -d" " -f3 | sort -u | wc -l || true)
-  unfrozen=$(grep -F "[Pins]" "$f" 2>/dev/null | grep -cE "v[0-9]+ unfrozen " || true)
-  { echo "pins: $frozen of $2 tenant classes frozen during the measured pass ($unfrozen unfreeze events)"
-    { grep -F "[Pins]" "$f" 2>/dev/null || true; } | tail -3; } | tee "$1/pins.txt"
-  [ "$frozen" -gt 0 ] || echo "WARNING: no pin formed: the step ran on the interclass path" | tee -a "$1/pins.txt"
+# klastospin: how many of the step's G tenant classes UCSS had pinned at the start of the measured pass and during it
+# (report-pins.sh: the CSI saved at the measured start, logs/csi-at-start.json, and the [Pins] log lines during the
+# pass; a warm step with UCSS_PIN_TTL_SECONDS starts on pins kept from its warm-up). The pins.txt line is
+# informational; the step does not fail on it.
+report_pins() {  # report_pins <dir> <G> <namespace-prefix>
+  "$SCRIPT_DIR/report-pins.sh" "$1" "$2" "$3" || true
 }
 
 # --- run ------------------------------------------------------------------------------------------
@@ -436,6 +429,11 @@ for mode in $MT14_MODES; do
     if [ "$ok" = true ]; then
       SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
       echo "measured_start: $SINCE" >> "$STEP_DIR/step.txt"
+      # klastospin: the pins in force when the pass starts (report-pins.sh); a warm step may start on pins its warm-up left
+      if [ "$ARM" = klastospin ]; then
+        mkdir -p "$STEP_DIR/logs"
+        kubectl get csi cluster-scheduling-info -o json > "$STEP_DIR/logs/csi-at-start.json" 2>/dev/null || true
+      fi
       measured() { cl2 "$STEP_DIR" "$ARM"; }
       start_placement_watch "$STEP_DIR"
       [ "$KL" != true ] || start_klastos_log_follow "$STEP_DIR" "$SINCE"
@@ -443,7 +441,7 @@ for mode in $MT14_MODES; do
       check_isolation "$STEP_DIR" "$PREFIX" "$TOTAL" | sed 's/^/    /'
       grep -q "^ISOLATION OK" "$STEP_DIR/isolation.txt" || ok=false
       [ "$KL" != true ] || capture_klastos_logs "$STEP_DIR" "$SINCE"
-      [ "$ARM" != klastospin ] || report_pins "$STEP_DIR" "$G" | sed 's/^/    /'
+      [ "$ARM" != klastospin ] || report_pins "$STEP_DIR" "$G" "$PREFIX" | sed 's/^/    /'
     fi
 
     # teardown of the step, not measured
