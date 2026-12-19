@@ -228,9 +228,14 @@ for s in sweeps:
             csv_stamped += 1
 print("added the admission section to %d stats.md and %d stats.csv files" % (stamped, csv_stamped))
 
+# A setup is (experiment, arm), and for experiment 15 also its sub-setup: run-campaign-n1000.sh names those sweeps
+# "15/15 n<nodes> exp<k> <setup>", so each node count x original experiment gets its own row.
+def setup_key(s):
+    return (s["num"], s["desc"] if s["num"] == 15 else "", s["arm"])
+
 setups = {}
 for s in sweeps:
-    setups.setdefault((s["num"], s["arm"]), []).append(s)
+    setups.setdefault(setup_key(s), []).append(s)
 
 def note(s):
     n = []
@@ -292,10 +297,10 @@ lines = ["# Latest evaluation per setup", "",
          "`0/K of N (accepted)`: 0 CL2 passes over the K repeats kept, of N.", "",
          "| Exp | Setup | Arm | Current folder | Campaign | Pass | Pod POST mean | Pod CREATE webhooks | Notes | Newer invalid sweep |",
          "|---|---|---|---|---|---|---|---|---|---|"]
-for (num, arm) in sorted(setups):
+for (num, sub, arm) in sorted(setups):
     if arm == "klastos" and num in EXCLUDED_KLASTOS:
         continue
-    lst = setups[(num, arm)]
+    lst = setups[(num, sub, arm)]
     valid = [s for s in lst if s["valid"]]
     cur = valid[-1] if valid else None
     newer_bad = [s for s in lst if not s["valid"] and (cur is None or s["stamp"] > cur["stamp"])]
